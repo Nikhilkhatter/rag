@@ -7,15 +7,18 @@ const URL =
 
 const BATCH_SIZE = 20;
 const CONCURRENCY = 3;
-const REQUEST_DELAY_MS = 300;
-const BATCH_DELAY_MS = 1000;
+const REQUEST_DELAY_MS = 500;
+const BATCH_DELAY_MS = 1500;
 const MAX_IDS_PER_RUN = 5000;
 
-const TARGET_LOCALITY = "Sector-3";
 const TARGET_MUNICIPALITY = "MC Faridabad";
 
 function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function normalize(value) {
+    return String(value ?? "").trim().toLowerCase();
 }
 
 // Fetch details for one Consumer ID
@@ -102,9 +105,7 @@ async function processWithConcurrency(items, worker) {
             while (true) {
                 const index = nextIndex++;
 
-                if (index >= items.length) {
-                    break;
-                }
+                if (index >= items.length) break;
 
                 await worker(items[index]);
 
@@ -123,12 +124,13 @@ async function importConsumers(startId, endId) {
         matched: 0,
         saved: 0,
         notFound: 0,
-        errors: 0
+        skippedMunicipality: 0,
+        errors: 0,
+        localityCounts: {}
     };
 
-    console.log("Starting consumer import...");
+    console.log("\nStarting Faridabad consumer import...");
     console.log(`Consumer ID range: ${startId} - ${endId}`);
-    console.log(`Target locality: ${TARGET_LOCALITY}`);
     console.log(`Target municipality: ${TARGET_MUNICIPALITY}`);
 
     for (
@@ -161,25 +163,30 @@ async function importConsumers(startId, endId) {
 
                 stats.found++;
 
-                const localityMatches =
-                    consumer.locality.trim().toLowerCase() ===
-                    TARGET_LOCALITY.toLowerCase();
-
                 const municipalityMatches =
-                    consumer.municipality.trim().toLowerCase() ===
-                    TARGET_MUNICIPALITY.toLowerCase();
+                    normalize(consumer.municipality) ===
+                    normalize(TARGET_MUNICIPALITY);
 
-                if (!localityMatches || !municipalityMatches) {
+                if (!municipalityMatches) {
+                    stats.skippedMunicipality++;
                     return;
                 }
 
                 stats.matched++;
 
+                const locality =
+                    consumer.locality.trim() || "Unknown";
+
+                stats.localityCounts[locality] =
+                    (stats.localityCounts[locality] || 0) + 1;
+
                 const saved = await saveConsumer(consumer);
 
                 stats.saved++;
 
-                console.log(`Saved: ${saved.consumer_id}`);
+                console.log(
+                    `Saved: ${saved.consumer_id} | ${locality}`
+                );
 
             } catch (error) {
                 stats.errors++;
@@ -193,7 +200,8 @@ async function importConsumers(startId, endId) {
 
         console.log(
             `Batch completed. Checked: ${stats.checked}, ` +
-            `Matched: ${stats.matched}, Saved: ${stats.saved}`
+            `Faridabad matches: ${stats.matched}, ` +
+            `Saved: ${stats.saved}`
         );
 
         if (batchEnd < endId) {
@@ -204,11 +212,20 @@ async function importConsumers(startId, endId) {
     console.log("\n========== IMPORT SUMMARY ==========");
     console.log("IDs checked:", stats.checked);
     console.log("Consumers found:", stats.found);
-    console.log("Sector-3 matches:", stats.matched);
+    console.log("Faridabad matches:", stats.matched);
     console.log("Consumers saved:", stats.saved);
+    console.log("Other municipalities skipped:", stats.skippedMunicipality);
     console.log("IDs not found:", stats.notFound);
     console.log("Errors:", stats.errors);
-    console.log("====================================");
+
+    console.log("\n========== LOCALITY BREAKDOWN ==========");
+
+    for (const [locality, count] of Object.entries(stats.localityCounts)
+        .sort((a, b) => b[1] - a[1])) {
+        console.log(`${locality}: ${count}`);
+    }
+
+    console.log("========================================");
 }
 
 // Read range from command-line arguments
@@ -216,8 +233,6 @@ const [startArg, endArg] = process.argv.slice(2);
 
 const startId = Number(startArg);
 const endId = Number(endArg);
-
-console.info(" start ", startId, " and end ", endId);
 
 try {
     if (
@@ -242,6 +257,7 @@ try {
 
 } catch (error) {
     console.error("\nImport failed:", error.message);
+    process.exitCode = 1;
 
 } finally {
     await pool.end();

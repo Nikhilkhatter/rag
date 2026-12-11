@@ -8,15 +8,17 @@ const BLOCK_SIZE = 1000;
 const SAMPLE_INTERVAL = 20;
 const REQUEST_DELAY_MS = 300;
 
-const TARGET_LOCALITY = "Sector-3";
 const TARGET_MUNICIPALITY = "MC Faridabad";
 
 function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+function normalize(value) {
+    return String(value ?? "").trim().toLowerCase();
+}
+
 async function fetchConsumer(consumerId) {
-    // Step 1: Establish session
     const initialResponse = await fetch(URL, {
         signal: AbortSignal.timeout(30000)
     });
@@ -35,7 +37,6 @@ async function fetchConsumer(consumerId) {
         throw new Error("No session cookie received");
     }
 
-    // Step 2: Submit Consumer ID
     const formData = new FormData();
 
     formData.append("PaymentType", "2");
@@ -56,7 +57,6 @@ async function fetchConsumer(consumerId) {
 
     const html = await response.text();
 
-    // Step 3: Extract consumer row
     const index = html.indexOf(`<td>${consumerId}</td>`);
 
     if (index === -1) {
@@ -90,31 +90,28 @@ async function fetchConsumer(consumerId) {
 }
 
 function isTargetConsumer(consumer) {
-    if (!consumer) {
-        return false;
-    }
-
     return (
-        consumer.locality.trim().toLowerCase() ===
-        TARGET_LOCALITY.toLowerCase() &&
-        consumer.municipality.trim().toLowerCase() ===
-        TARGET_MUNICIPALITY.toLowerCase()
+        consumer &&
+        normalize(consumer.municipality) ===
+        normalize(TARGET_MUNICIPALITY)
     );
 }
 
 async function discoverConsumers(startId, endId) {
     const stats = {
         checked: 0,
+        found: 0,
         matched: 0,
-        errors: 0
+        errors: 0,
+        localityCounts: {}
     };
 
-    console.log("\n========== CONSUMER DISCOVERY ==========");
+    console.log("\n========== FARIDABAD DISCOVERY ==========");
     console.log(`Range: ${startId} - ${endId}`);
     console.log(`Block size: ${BLOCK_SIZE}`);
     console.log(`Sample interval: ${SAMPLE_INTERVAL}`);
+    console.log(`Target municipality: ${TARGET_MUNICIPALITY}`);
 
-    // Process one block of 1000 IDs at a time
     for (
         let blockStart = startId;
         blockStart <= endId;
@@ -131,7 +128,6 @@ async function discoverConsumers(startId, endId) {
             `\nProcessing block: ${blockStart} - ${blockEnd}`
         );
 
-        // Check every 20th ID
         for (
             let consumerId = blockStart;
             consumerId <= blockEnd;
@@ -142,20 +138,35 @@ async function discoverConsumers(startId, endId) {
 
                 stats.checked++;
 
+                if (!consumer) {
+                    continue;
+                }
+
+                stats.found++;
+
                 if (isTargetConsumer(consumer)) {
                     stats.matched++;
                     matchingSamples.push(consumerId);
 
-                    console.log(`MATCH: ${consumerId}`);
+                    const locality =
+                        consumer.locality.trim() || "Unknown";
+
+                    stats.localityCounts[locality] =
+                        (stats.localityCounts[locality] || 0) + 1;
+
+                    console.log(
+                        `MATCH: ${consumerId} | ${locality}`
+                    );
                 }
 
             } catch (error) {
                 stats.errors++;
 
-                console.error(
-                    `Error for ${consumerId}:`,
-                    error.message
-                );
+                console.error(`\nError for ${consumerId}:`);
+                console.error("Message:", error.message);
+                console.error("Cause:", error.cause);
+                console.error("Code:", error.cause?.code);
+                console.error("Stack:", error.stack);
             }
 
             await sleep(REQUEST_DELAY_MS);
@@ -189,7 +200,6 @@ async function discoverConsumers(startId, endId) {
             console.log("Candidate ranges:");
 
             for (const range of ranges) {
-                // Expand by 20 IDs on both sides for verification
                 const verifyStart = Math.max(
                     blockStart,
                     range.sampleStart - SAMPLE_INTERVAL
@@ -208,14 +218,21 @@ async function discoverConsumers(startId, endId) {
         }
     }
 
+    console.log("\n========== LOCALITY BREAKDOWN ==========");
+
+    for (const [locality, count] of Object.entries(stats.localityCounts)
+        .sort((a, b) => b[1] - a[1])) {
+        console.log(`${locality}: ${count} samples`);
+    }
+
     console.log("\n========== DISCOVERY SUMMARY ==========");
     console.log("IDs checked:", stats.checked);
-    console.log("Matching samples:", stats.matched);
+    console.log("Consumers found:", stats.found);
+    console.log("Faridabad matching samples:", stats.matched);
     console.log("Errors:", stats.errors);
     console.log("========================================");
 }
 
-// Read range from command-line arguments
 const [startArg, endArg] = process.argv.slice(2);
 
 const startId = Number(startArg);
@@ -237,6 +254,7 @@ try {
 
 } catch (error) {
     console.error("\nDiscovery failed:", error.message);
+    process.exitCode = 1;
 
 } finally {
     await pool.end();
