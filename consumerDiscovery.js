@@ -1,101 +1,16 @@
 
 import pool from "./db.js";
-
-const URL =
-    "https://online.ulbharyana.gov.in/OnlineServices/OnlineWaterSewerPayment";
+import {
+    TARGET_MUNICIPALITY,
+    sleep,
+    fetchConsumer,
+    isTargetConsumer,
+    parseIdRange
+} from "./consumerClient.js";
 
 const BLOCK_SIZE = 1000;
 const SAMPLE_INTERVAL = 20;
 const REQUEST_DELAY_MS = 300;
-
-const TARGET_MUNICIPALITY = "MC Faridabad";
-
-function sleep(ms) {
-    return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-function normalize(value) {
-    return String(value ?? "").trim().toLowerCase();
-}
-
-async function fetchConsumer(consumerId) {
-    const initialResponse = await fetch(URL, {
-        signal: AbortSignal.timeout(30000)
-    });
-
-    if (!initialResponse.ok) {
-        throw new Error(`Initial GET failed: ${initialResponse.status}`);
-    }
-
-    const cookies = initialResponse.headers.getSetCookie();
-
-    const cookie = cookies
-        .map(value => value.split(";")[0])
-        .join("; ");
-
-    if (!cookie) {
-        throw new Error("No session cookie received");
-    }
-
-    const formData = new FormData();
-
-    formData.append("PaymentType", "2");
-    formData.append("TransID", String(consumerId));
-
-    const response = await fetch(URL, {
-        method: "POST",
-        headers: {
-            Cookie: cookie
-        },
-        body: formData,
-        signal: AbortSignal.timeout(30000)
-    });
-
-    if (!response.ok) {
-        throw new Error(`POST failed: ${response.status}`);
-    }
-
-    const html = await response.text();
-
-    const index = html.indexOf(`<td>${consumerId}</td>`);
-
-    if (index === -1) {
-        return null;
-    }
-
-    const rowStart = html.lastIndexOf("<tr", index);
-    const rowEnd = html.indexOf("</tr>", index);
-
-    if (rowStart === -1 || rowEnd === -1) {
-        return null;
-    }
-
-    const rowHtml = html.substring(rowStart, rowEnd + 5);
-
-    const fields = [...rowHtml.matchAll(
-        /<t[dh][^>]*>(.*?)<\/t[dh]>/gs
-    )].map(match => match[1].trim());
-
-    if (fields.length < 6) {
-        return null;
-    }
-
-    return {
-        consumerId: fields[1],
-        name: fields[2],
-        address: fields[3],
-        locality: fields[4],
-        municipality: fields[5]
-    };
-}
-
-function isTargetConsumer(consumer) {
-    return (
-        consumer &&
-        normalize(consumer.municipality) ===
-        normalize(TARGET_MUNICIPALITY)
-    );
-}
 
 async function discoverConsumers(startId, endId) {
     const stats = {
@@ -233,22 +148,11 @@ async function discoverConsumers(startId, endId) {
     console.log("========================================");
 }
 
-const [startArg, endArg] = process.argv.slice(2);
-
-const startId = Number(startArg);
-const endId = Number(endArg);
-
 try {
-    if (
-        !Number.isSafeInteger(startId) ||
-        !Number.isSafeInteger(endId) ||
-        startId <= 0 ||
-        endId < startId
-    ) {
-        throw new Error(
-            "Usage: node consumerDiscovery.js <startId> <endId>"
-        );
-    }
+    const { startId, endId } = parseIdRange(
+        process.argv,
+        "consumerDiscovery.js"
+    );
 
     await discoverConsumers(startId, endId);
 
